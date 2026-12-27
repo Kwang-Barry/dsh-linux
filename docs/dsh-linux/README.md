@@ -11,18 +11,18 @@
   - 保留官方标准数据目录 `~/.dsh`（`$DSH_HOME`）、`profiles/desktop/cordis.patch.yml`、`.credentials.yaml`、`sessions/`、`skills/` 和 `AGENTS.md`，**原生兼容 [CC Switch](https://github.com/farion1231/cc-switch)** 等外部 API/供应商接管工具，检测和配置路径与官方 Windows/macOS 版一致；
   - 保留官方原生的 `deepseek-harness.desktop`、托盘、自定义无边框标题栏、`dsh://` 协议及 AppImage 菜单内 **Manage dsh Command…**（安装 `~/.local/bin/dsh`）。
 - **同时产出 Ubuntu x64 `.deb` 与 `AppImage`**：
-  - **`.deb`（推荐给 Ubuntu 24.04+ 日常安装）**：声明 Ubuntu 24.04 `t64` 与 22.04 兼容依赖，安装时由 `electron-builder` 自动部署 Ubuntu 24+ AppArmor 配置文件（`/etc/apparmor.d/deepseek-harness`），无需 `--no-sandbox` 即可安全启动；
+  - **`.deb`（推荐给 Ubuntu 24.04 / 26.04+ 日常安装）**：声明 Ubuntu 24.04/26.04 `t64` 与 22.04 兼容依赖，内置全套 freedesktop 标准 `16x16`–`512x512` `hicolor` 图标（适配 GNOME 菜单与 Wayland Dock），安装时由 `electron-builder` 自动部署 Ubuntu 24+ AppArmor 配置文件（`/etc/apparmor.d/deepseek-harness`），无需 `--no-sandbox` 即可安全启动；
   - **`AppImage`（支持应用内自动更新 + 菜单内管理 `dsh` 终端命令）**：使用上游静态 AppImage 运行时（无需 `libfuse2`），内置基于官方 `DesktopUpdateProvider`（`provider: generic`）指向本仓库 Releases 的自动更新源。
 - **稳健的自动同步与发布 CI**：
   - 使用严格 **SemVer 2.0.0** 比较（修复了 GNU `sort -V` 把 `0.4.0-rc.1` 排在正式版 `0.4.0` 之后的 Bug）；
   - 合并上游时禁用静默覆盖（不使用 `-X ours`），无冲突自动跑通 `typecheck` 与 Linux 打包测试后发版，有冲突立即在 Issues 告警；
-  - 发布前在 Ubuntu 24.04 Runner 上真实执行 `.deb` 安装验证和 `AppImage` `xvfb` 启动冒烟测试，全部通过后才原子更新 GitHub Release。
+  - 发布前在 Ubuntu Runner 上真实执行 `.deb` 安装与 `hicolor` 图标校验和 `AppImage` `xvfb` 启动冒烟测试，全部通过后才原子更新 GitHub Release。
 
 ---
 
 ## 安装与更新（Ubuntu x64）
 
-### 方式一：安装 `.deb`（Ubuntu 24.04+ 开箱即用，自动配置 AppArmor）
+### 方式一：安装 `.deb`（Ubuntu 24.04 / 26.04+ 首选，自动配置 AppArmor 与标准图标）
 
 从 [Releases](https://github.com/Kwang-Barry/dsh-linux/releases/latest) 下载 `deepseek-harness-*-linux-amd64-unsigned.deb` 与 `SHA256SUMS.txt`：
 
@@ -36,6 +36,11 @@ sudo apt install ./deepseek-harness-*-linux-amd64-unsigned.deb
 ```bash
 curl -fsSL https://github.com/Kwang-Barry/dsh-linux/releases/latest/download/install-ubuntu.sh | bash -s -- --format deb
 ```
+
+> **提示**：`.deb` 同样内置了 `dsh` CLI 启动器，如需在终端里直接使用 `dsh` 命令，执行一次即可：
+> ```bash
+> mkdir -p ~/.local/bin && ln -sf "/opt/DeepSeek Harness/resources/runtime/cli/bin/dsh" ~/.local/bin/dsh
+> ```
 
 ### 方式二：安装 `AppImage`（支持应用内自动更新与菜单内 `Manage dsh Command…`）
 

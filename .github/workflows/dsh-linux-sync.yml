@@ -164,6 +164,7 @@ jobs:
           for required in \
             .github/workflows/dsh-linux-sync.yml \
             .github/workflows/dsh-linux-release.yml \
+            scripts/dsh-linux/generate-linux-icons.mjs \
             scripts/dsh-linux/semver-sync.mjs \
             scripts/dsh-linux/install-ubuntu.sh \
             apps/desktop/tests/dsh-linux-packaging.spec.ts; do

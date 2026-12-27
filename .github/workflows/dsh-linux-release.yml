@@ -56,6 +56,9 @@ jobs:
             apps/desktop/tests/update-provider.spec.ts \
             apps/desktop/tests/linux-appimage-entry.spec.ts
 
+      - name: Generate standard Linux hicolor icons (16x16..512x512)
+        run: node scripts/dsh-linux/generate-linux-icons.mjs
+
       - name: Package Ubuntu x64 AppImage and .deb
         env:
           DSH_DESKTOP_UNSIGNED: '1'
@@ -65,6 +68,7 @@ jobs:
           DSH_DESKTOP_UPDATE_CHANNEL: stable
           DSH_LINUX_OFFICIAL_BUILD: '1'
           DSH_LINUX_TARGETS: 'AppImage,deb'
+          DSH_LINUX_ICON: '${{ github.workspace }}/apps/desktop/.desktop-build/linux-icons'
           DSH_LINUX_UPDATE_URL: 'https://github.com/${{ github.repository }}/releases/latest/download'
           DSH_LINUX_HOMEPAGE: 'https://github.com/${{ github.repository }}'
           DSH_TELEMETRY_DISABLED: '1'
@@ -100,7 +104,7 @@ jobs:
           echo "Verified stable-linux.yml:"
           cat stable-linux.yml
 
-      - name: Verify .deb metadata and Ubuntu 24.04 installation
+      - name: Verify .deb metadata, hicolor icons, and Ubuntu installation
         working-directory: apps/desktop/.desktop-build/targets/linux-x64/unsigned-artifacts
         run: |
           set -euo pipefail
@@ -112,7 +116,16 @@ jobs:
           test -x /usr/bin/deepseek-harness
           test -f /usr/share/applications/deepseek-harness.desktop
           test -x "/opt/DeepSeek Harness/deepseek-harness"
-          echo "Verified .deb installation on Ubuntu 24.04"
+          cat /usr/share/applications/deepseek-harness.desktop
+          grep -q "^Icon=deepseek-harness$" /usr/share/applications/deepseek-harness.desktop
+          grep -q "^StartupWMClass=deepseek-harness$" /usr/share/applications/deepseek-harness.desktop
+          grep -q "^StartupNotify=true$" /usr/share/applications/deepseek-harness.desktop
+          grep -q "^MimeType=x-scheme-handler/dsh;$" /usr/share/applications/deepseek-harness.desktop
+          for sz in 16 24 32 48 64 128 256 512; do
+            test -f "/usr/share/icons/hicolor/${sz}x${sz}/apps/deepseek-harness.png"
+          done
+          test ! -e "/usr/share/icons/hicolor/1024x1024/apps/deepseek-harness.png"
+          echo "Verified .deb installation, desktop entry, and standard hicolor icon set"
 
       - name: Smoke-test AppImage boot and standard DSH_HOME layout
         working-directory: apps/desktop/.desktop-build/targets/linux-x64/unsigned-artifacts

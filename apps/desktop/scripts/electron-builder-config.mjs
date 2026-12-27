@@ -116,6 +116,9 @@ export function createElectronBuilderConfig(
   const linuxHomepage = resolvedPlatform === 'linux' && env.DSH_LINUX_HOMEPAGE
     ? env.DSH_LINUX_HOMEPAGE.trim()
     : undefined
+  const linuxIcon = resolvedPlatform === 'linux' && env.DSH_LINUX_ICON
+    ? env.DSH_LINUX_ICON.trim()
+    : undefined
   if (preparedRuntime !== undefined) buildPaths.dsh = preparedRuntime
   // electron-builder merges extraMetadata into the packaged manifest, so a build version here reaches
   // the artifact names, the update feed, and the installed app.getVersion() the updater compares against.
@@ -288,15 +291,23 @@ export function createElectronBuilderConfig(
         'libsecret-1-0',
         'libasound2t64 | libasound2',
       ],
+      recommends: [
+        'libayatana-appindicator3-1 | libappindicator3-1',
+      ],
     },
     linux: {
       syncDesktopName: true,
       executableName: 'deepseek-harness',
       executableArgs: [],
-      icon: fileURLToPath(new URL('../resources/icon-windows.png', import.meta.url)),
+      icon: linuxIcon || fileURLToPath(new URL('../resources/icon-windows.png', import.meta.url)),
       category: 'Development',
       maintainer: 'DSH Linux Community Build <noreply@users.noreply.github.com>',
       synopsis: 'DeepSeek Harness desktop client',
+      desktop: {
+        entry: {
+          StartupNotify: 'true',
+        },
+      },
       target: linuxTargets.length > 0 ? linuxTargets : ['AppImage'],
     },
     nsis: {
