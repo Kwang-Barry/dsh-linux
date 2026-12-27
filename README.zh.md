@@ -1,3 +1,5 @@
+> **DSH Linux（`dsh-linux`）**：基于 MIT 开源项目 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 构建的**非官方 Ubuntu x64（`.deb` + `AppImage`）社区打包仓库**，与深度求索官方无关联。安装、更新与 CC Switch 兼容说明请见 [Ubuntu x64 使用文档](docs/dsh-linux/README.md)，安装包请见 [Releases](https://github.com/Kwang-Barry/dsh-linux/releases/latest)。
+
 # DeepSeek Harness
 
 [English](README.md) | 中文

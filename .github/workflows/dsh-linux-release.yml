@@ -1,0 +1,187 @@
+name: DSH Linux Ubuntu x64 release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Optional Git ref or tag to build (defaults to the triggered ref)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: dsh-linux-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-ubuntu-x64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          check-latest: true
+
+      - name: Enable pnpm from package.json
+        run: |
+          pm="$(node scripts/dsh-linux/semver-sync.mjs package-manager package.json)"
+          corepack enable
+          corepack prepare "$pm" --activate
+          pnpm -v
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run Linux packaging and updater tests
+        run: |
+          pnpm exec vitest run \
+            apps/desktop/tests/dsh-linux-packaging.spec.ts \
+            apps/desktop/tests/desktop-build-paths.spec.ts \
+            apps/desktop/tests/package-target.spec.ts \
+            apps/desktop/tests/package-target-stages.spec.ts \
+            apps/desktop/tests/update-coordinator.spec.ts \
+            apps/desktop/tests/update-provider.spec.ts \
+            apps/desktop/tests/linux-appimage-entry.spec.ts
+
+      - name: Package Ubuntu x64 AppImage and .deb
+        env:
+          DSH_DESKTOP_UNSIGNED: '1'
+          DSH_DESKTOP_TARGET_PLATFORM: linux
+          DSH_DESKTOP_TARGET_ARCH: x64
+          DSH_DESKTOP_APP_ID: com.deepseek.harness
+          DSH_DESKTOP_UPDATE_CHANNEL: stable
+          DSH_LINUX_OFFICIAL_BUILD: '1'
+          DSH_LINUX_TARGETS: 'AppImage,deb'
+          DSH_LINUX_UPDATE_URL: 'https://github.com/${{ github.repository }}/releases/latest/download'
+          DSH_LINUX_HOMEPAGE: 'https://github.com/${{ github.repository }}'
+          DSH_TELEMETRY_DISABLED: '1'
+        run: pnpm --filter @deepseek-ai/dsh-desktop run package:linux:x64:local
+
+      - name: Verify app-update.yml and update feeds
+        working-directory: apps/desktop/.desktop-build/targets/linux-x64/unsigned-artifacts
+        run: |
+          set -euo pipefail
+          update_cfg="linux-unpacked/resources/app-update.yml"
+          test -f "$update_cfg"
+          cat "$update_cfg"
+          grep -q "provider: generic" "$update_cfg"
+          grep -q "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download" "$update_cfg"
+
+          appimage="$(ls *.AppImage | head -1)"
+          test -n "$appimage"
+          if [ ! -f stable-linux.yml ]; then
+            if [ -f latest-linux.yml ]; then
+              cp latest-linux.yml stable-linux.yml
+            else
+              version="$(node -p "require(process.env.GITHUB_WORKSPACE + '/apps/desktop/package.json').version")"
+              sha512="$(openssl dgst -sha512 -binary "$appimage" | base64 -w0)"
+              size="$(stat -c %s "$appimage")"
+              printf 'version: %s\nfiles:\n  - url: %s\n    sha512: %s\n    size: %s\npath: %s\nsha512: %s\nreleaseDate: %s\n' \
+                "$version" "$appimage" "$sha512" "$size" "$appimage" "$sha512" "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)" \
+                > stable-linux.yml
+            fi
+          fi
+          grep -q "$appimage" stable-linux.yml
+          cp stable-linux.yml latest-linux.yml
+          cp stable-linux.yml nightly-linux.yml
+          echo "Verified stable-linux.yml:"
+          cat stable-linux.yml
+
+      - name: Verify .deb metadata and Ubuntu 24.04 installation
+        working-directory: apps/desktop/.desktop-build/targets/linux-x64/unsigned-artifacts
+        run: |
+          set -euo pipefail
+          deb="$(ls *.deb | head -1)"
+          test -n "$deb"
+          dpkg-deb -I "$deb"
+          sudo apt-get update -qq
+          sudo apt-get install -y "./$deb"
+          test -x /usr/bin/deepseek-harness
+          test -f /usr/share/applications/deepseek-harness.desktop
+          test -x "/opt/DeepSeek Harness/deepseek-harness"
+          echo "Verified .deb installation on Ubuntu 24.04"
+
+      - name: Smoke-test AppImage boot and standard DSH_HOME layout
+        working-directory: apps/desktop/.desktop-build/targets/linux-x64/unsigned-artifacts
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y -qq xvfb
+          appimage="$(ls *.AppImage | head -1)"
+          chmod +x "$appimage"
+          rm -rf /tmp/dsh-smoke-home /tmp/dsh-smoke-userdata /tmp/appimage.log
+          timeout 150 xvfb-run -a env DSH_HOME=/tmp/dsh-smoke-home "./$appimage" \
+            --appimage-extract-and-run --no-sandbox --user-data-dir=/tmp/dsh-smoke-userdata \
+            > /tmp/appimage.log 2>&1 &
+          pid=$!
+          ready=0
+          for _ in $(seq 1 60); do
+            if grep -q "dsh web: http" /tmp/appimage.log; then ready=1; break; fi
+            sleep 2
+          done
+          kill "$pid" 2>/dev/null || true
+          pkill -f "dsh-smoke-userdata" 2>/dev/null || true
+          pkill -f "appimage-extract-and-run" 2>/dev/null || true
+          wait "$pid" 2>/dev/null || true
+          if [ "$ready" != "1" ]; then
+            cat /tmp/appimage.log
+            exit 1
+          fi
+          test -d /tmp/dsh-smoke-home/profiles/desktop
+          echo "AppImage started, served the Host, and initialized standard DSH_HOME/profiles/desktop"
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: apps/desktop/.desktop-build/targets/linux-x64/unsigned-artifacts
+        run: sha256sum *.AppImage *.deb > SHA256SUMS.txt
+
+      - name: Publish GitHub Release (atomic after all checks pass)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./apps/desktop/package.json').version")"
+          tag="v$version"
+          artifacts="apps/desktop/.desktop-build/targets/linux-x64/unsigned-artifacts"
+
+          sed -e "s|__VERSION__|$version|g" -e "s|__REPO__|$GITHUB_REPOSITORY|g" \
+            docs/dsh-linux/RELEASE_NOTES.md > /tmp/release-notes.md
+
+          files=(
+            "$artifacts"/*.AppImage
+            "$artifacts"/*.deb
+            "$artifacts/SHA256SUMS.txt"
+            "$artifacts/stable-linux.yml"
+            "$artifacts/latest-linux.yml"
+            "$artifacts/nightly-linux.yml"
+            "scripts/dsh-linux/install-ubuntu.sh"
+          )
+          shopt -s nullglob
+          blockmaps=("$artifacts"/*.AppImage.blockmap)
+          if [ "${#blockmaps[@]}" -gt 0 ]; then
+            files+=("${blockmaps[@]}")
+          fi
+
+          if gh release view "$tag" --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release upload "$tag" "${files[@]}" --repo "$GH_REPO" --clobber
+            gh release edit "$tag" --repo "$GH_REPO" \
+              --draft=false --prerelease=false --latest \
+              --title "DSH Linux v$version (Ubuntu x64)" \
+              --notes-file /tmp/release-notes.md
+          else
+            gh release create "$tag" "${files[@]}" \
+              --repo "$GH_REPO" --target "$GITHUB_SHA" --latest \
+              --title "DSH Linux v$version (Ubuntu x64)" \
+              --notes-file /tmp/release-notes.md
+          fi

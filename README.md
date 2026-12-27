@@ -1,3 +1,5 @@
+> **DSH Linux (`dsh-linux`)**: Unofficial personal/community Ubuntu x64 (`.deb` + `AppImage`) packaging repository based on the MIT-licensed upstream [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness). Not affiliated with or endorsed by DeepSeek AI. See [Ubuntu x64 Install & Sync Guide (中文 / EN)](docs/dsh-linux/README.md) or download from [Releases](https://github.com/Kwang-Barry/dsh-linux/releases/latest).
+
 # DeepSeek Harness
 
 English | [中文](README.zh.md)

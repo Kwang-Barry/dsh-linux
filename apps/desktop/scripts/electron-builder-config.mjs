@@ -107,6 +107,15 @@ export function createElectronBuilderConfig(
     installWindowsNsisBootstrapSigner({ sign: windowsSigner })
   }
   const update = unsigned ? undefined : resolveDesktopAutoUpdateConfig(env, resolvedPlatform, resolvedArch)
+  const linuxTargets = resolvedPlatform === 'linux' && env.DSH_LINUX_TARGETS
+    ? env.DSH_LINUX_TARGETS.split(',').map(name => name.trim()).filter(Boolean)
+    : ['AppImage']
+  const linuxUpdateUrl = resolvedPlatform === 'linux' && update === undefined && env.DSH_LINUX_UPDATE_URL
+    ? env.DSH_LINUX_UPDATE_URL.trim()
+    : undefined
+  const linuxHomepage = resolvedPlatform === 'linux' && env.DSH_LINUX_HOMEPAGE
+    ? env.DSH_LINUX_HOMEPAGE.trim()
+    : undefined
   if (preparedRuntime !== undefined) buildPaths.dsh = preparedRuntime
   // electron-builder merges extraMetadata into the packaged manifest, so a build version here reaches
   // the artifact names, the update feed, and the installed app.getVersion() the updater compares against.
@@ -119,6 +128,7 @@ export function createElectronBuilderConfig(
     extraMetadata: {
       dshDesktopAppId: appId,
       dshDesktopUpdateChannel: update?.channel ?? resolveDesktopUpdateChannel(env),
+      ...(linuxHomepage === undefined ? {} : { homepage: linuxHomepage }),
       ...(policy === undefined ? {} : { dshMandatoryUpdatePolicy: policy }),
       ...buildVersion === productVersion ? {} : { version: buildVersion },
       ...packaged === undefined ? {} : { dshBuildCommit: packaged.commit, dshBuildDirty: packaged.dirty },
@@ -264,13 +274,30 @@ export function createElectronBuilderConfig(
     },
     // The static AppImage runtime avoids libfuse2. Recheck first launch as a regular user after upgrades.
     ...(resolvedPlatform === 'linux' ? { toolsets: { appimage: '1.0.3' } } : {}),
+    deb: {
+      packageName: 'deepseek-harness',
+      depends: [
+        'libgtk-3-0t64 | libgtk-3-0',
+        'libnotify4',
+        'libnss3',
+        'libxss1',
+        'libxtst6',
+        'xdg-utils',
+        'libatspi2.0-0t64 | libatspi2.0-0',
+        'libuuid1',
+        'libsecret-1-0',
+        'libasound2t64 | libasound2',
+      ],
+    },
     linux: {
       syncDesktopName: true,
       executableName: 'deepseek-harness',
       executableArgs: [],
       icon: fileURLToPath(new URL('../resources/icon-windows.png', import.meta.url)),
       category: 'Development',
-      target: ['AppImage'],
+      maintainer: 'DSH Linux Community Build <noreply@users.noreply.github.com>',
+      synopsis: 'DeepSeek Harness desktop client',
+      target: linuxTargets.length > 0 ? linuxTargets : ['AppImage'],
     },
     nsis: {
       uninstallDisplayName: '${productName}',
@@ -285,6 +312,8 @@ export function createElectronBuilderConfig(
       differentialPackage: true,
     },
     detectUpdateChannel: false,
-    publish: update === undefined ? null : [{ provider: 'generic', url: update.publicUrl, channel: update.channel }],
+    publish: update === undefined
+      ? (linuxUpdateUrl ? [{ provider: 'generic', url: linuxUpdateUrl, channel: resolveDesktopUpdateChannel(env) }] : null)
+      : [{ provider: 'generic', url: update.publicUrl, channel: update.channel }],
   }
 }

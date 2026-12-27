@@ -1,0 +1,262 @@
+name: DSH Linux upstream sync
+
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+    inputs:
+      target_tag:
+        description: 'Optional upstream release tag to merge (e.g. dsh-v0.4.0). Leave empty for latest SemVer tag.'
+        required: false
+        default: ''
+      force_release:
+        description: 'Dispatch Ubuntu x64 release build even if version is already current'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+  actions: write
+  issues: write
+
+concurrency:
+  group: dsh-linux-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    env:
+      GH_REPO: ${{ github.repository }}
+      # A tag push made with SYNC_TOKEN automatically triggers dsh-linux-release.yml;
+      # skip the explicit dispatch in that case to avoid duplicate builds.
+      PAT_PUSH: ${{ secrets.SYNC_TOKEN != '' && 'yes' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: master
+          fetch-depth: 0
+          # GITHUB_TOKEN cannot push commits modifying .github/workflows/*.
+          # Configure a fine-grained SYNC_TOKEN secret (this repo only, Contents + Workflows R/W)
+          # for fully unattended upstream syncs.
+          token: ${{ secrets.SYNC_TOKEN || github.token }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          check-latest: true
+
+      - name: Enable pnpm from package.json
+        run: |
+          pm="$(node scripts/dsh-linux/semver-sync.mjs package-manager package.json)"
+          corepack enable
+          corepack prepare "$pm" --activate
+          pnpm -v
+
+      - name: Resolve target upstream release (strict SemVer 2.0.0)
+        id: upstream
+        env:
+          INPUT_TAG: ${{ inputs.target_tag }}
+        run: |
+          if [ -n "$INPUT_TAG" ]; then
+            case "$INPUT_TAG" in
+              dsh-v*)
+                tag="$INPUT_TAG"
+                version="${INPUT_TAG#dsh-v}"
+                ;;
+              *)
+                echo "::error::target_tag must start with dsh-v (got $INPUT_TAG)"
+                exit 1
+                ;;
+            esac
+            node scripts/dsh-linux/semver-sync.mjs compare "$version" "$version" >/dev/null
+          else
+            tag_json="$(git ls-remote --tags --refs https://github.com/deepseek-ai/deepseek-harness.git 'dsh-v*' \
+              | node scripts/dsh-linux/semver-sync.mjs latest-from-stdin --prefix dsh-v)"
+            tag="$(node -e 'console.log(JSON.parse(process.argv[1]).tag)' "$tag_json")"
+            version="$(node -e 'console.log(JSON.parse(process.argv[1]).version)' "$tag_json")"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Resolved upstream release: $tag ($version)"
+
+      - name: Compare current version against upstream
+        id: compare
+        run: |
+          current="$(node -p "require('./apps/desktop/package.json').version")"
+          target="${{ steps.upstream.outputs.version }}"
+          relation="$(node scripts/dsh-linux/semver-sync.mjs compare "$current" "$target")"
+          echo "current=$current" >> "$GITHUB_OUTPUT"
+          if [ "$relation" = "update" ]; then
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+            echo "Update available: $current -> $target"
+          else
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+            echo "Already up to date: current=$current, upstream=$target ($relation)"
+          fi
+
+      - name: Ensure current version release exists
+        if: steps.compare.outputs.needed != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FORCE_RELEASE: ${{ inputs.force_release }}
+        run: |
+          current="${{ steps.compare.outputs.current }}"
+          tag="v$current"
+          release_ready() {
+            local release_json
+            release_json="$(gh release view "$tag" --repo "$GH_REPO" --json isDraft,assets 2>/dev/null)" || return 1
+            node -e '
+              const release = JSON.parse(process.argv[1])
+              if (release.isDraft) process.exit(1)
+              const names = release.assets.map(asset => asset.name)
+              for (const required of process.argv.slice(2)) {
+                const matched = required.startsWith("*")
+                  ? names.some(name => name.endsWith(required.slice(1)))
+                  : names.includes(required)
+                if (!matched) process.exit(1)
+              }
+            ' "$release_json" "$@"
+          }
+
+          if [ "$FORCE_RELEASE" != "true" ] && release_ready \
+            SHA256SUMS.txt install-ubuntu.sh stable-linux.yml latest-linux.yml \
+            '*.AppImage' '*.deb'; then
+            echo "Release $tag is complete and current."
+            exit 0
+          fi
+
+          echo "Release $tag is missing, incomplete, or force-requested; tagging and dispatching build."
+          git tag -f "$tag" HEAD
+          git push -f origin "$tag"
+          [ -n "$PAT_PUSH" ] || gh workflow run dsh-linux-release.yml --repo "$GH_REPO" --ref "$tag"
+
+      - name: Merge new upstream release (fail loudly on conflicts)
+        id: merge
+        if: steps.compare.outputs.needed == 'true'
+        env:
+          TARGET_TAG: ${{ steps.upstream.outputs.tag }}
+          TARGET_VERSION: ${{ steps.upstream.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote remove upstream 2>/dev/null || true
+          git remote add upstream https://github.com/deepseek-ai/deepseek-harness.git
+          git fetch --tags --force upstream "$TARGET_TAG"
+          target_commit="$(git rev-parse "refs/tags/$TARGET_TAG^{commit}")"
+
+          # Never use -X ours: upstream security/packaging fixes must never be dropped silently.
+          if ! git merge --no-ff --no-commit "$target_commit"; then
+            conflicts="$(git diff --name-only --diff-filter=U | paste -sd ', ' -)"
+            echo "::error::Upstream merge into $TARGET_TAG conflicted in: $conflicts"
+            echo "conflicts=$conflicts" >> "$GITHUB_OUTPUT"
+            git merge --abort || true
+            exit 1
+          fi
+
+          merged_version="$(node -p "require('./apps/desktop/package.json').version")"
+          if [ "$merged_version" != "$TARGET_VERSION" ]; then
+            echo "::error::Merged desktop version $merged_version does not match $TARGET_VERSION"
+            exit 1
+          fi
+
+          for required in \
+            .github/workflows/dsh-linux-sync.yml \
+            .github/workflows/dsh-linux-release.yml \
+            scripts/dsh-linux/semver-sync.mjs \
+            scripts/dsh-linux/install-ubuntu.sh \
+            apps/desktop/tests/dsh-linux-packaging.spec.ts; do
+            [ -e "$required" ] || { echo "::error::Merge unexpectedly removed $required"; exit 1; }
+          done
+
+          git commit -m "chore(sync): merge upstream release $TARGET_TAG"
+
+      - name: Verify merged tree (typecheck + Linux packaging tests)
+        if: steps.compare.outputs.needed == 'true'
+        run: |
+          pm="$(node scripts/dsh-linux/semver-sync.mjs package-manager package.json)"
+          corepack prepare "$pm" --activate
+          pnpm install --frozen-lockfile
+          pnpm run typecheck
+          pnpm exec vitest run \
+            apps/desktop/tests/dsh-linux-packaging.spec.ts \
+            apps/desktop/tests/desktop-build-paths.spec.ts \
+            apps/desktop/tests/package-target.spec.ts \
+            apps/desktop/tests/package-target-stages.spec.ts \
+            apps/desktop/tests/update-coordinator.spec.ts \
+            apps/desktop/tests/update-provider.spec.ts \
+            apps/desktop/tests/linux-appimage-entry.spec.ts
+
+      - name: Push merged master and trigger release build
+        if: steps.compare.outputs.needed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version="${{ steps.upstream.outputs.version }}"
+          git push origin master
+          git tag -f "v$version" HEAD
+          git push -f origin "v$version"
+          [ -n "$PAT_PUSH" ] || gh workflow run dsh-linux-release.yml --repo "$GH_REPO" --ref "v$version"
+
+      - name: Close open upstream-sync issue on success
+        if: success() && steps.compare.outputs.needed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          existing="$(gh issue list --repo "$GH_REPO" --label upstream-sync --state open --json number --jq '.[0].number' || true)"
+          if [ -n "$existing" ]; then
+            gh issue close "$existing" --repo "$GH_REPO" \
+              --comment "Upstream sync to ${{ steps.upstream.outputs.tag }} succeeded: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          fi
+
+      - name: Disable upstream-only workflows in this fork
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api --paginate "repos/$GH_REPO/actions/workflows?per_page=100" --jq '.workflows[] | [.id, .path, .state] | @tsv' |
+          while IFS=$'\t' read -r id path state; do
+            [ "$state" = "active" ] || continue
+            case "$path" in
+              .github/workflows/dsh-linux-sync.yml|.github/workflows/dsh-linux-release.yml|dynamic/*) ;;
+              *)
+                gh api -X PUT "repos/$GH_REPO/actions/workflows/$id/disable" >/dev/null
+                echo "Disabled upstream workflow: $path"
+                ;;
+            esac
+          done
+
+      - name: Keep scheduled workflows active
+        if: steps.compare.outputs.needed != 'true'
+        run: |
+          last="$(git log -1 --format=%ct -- .github/dsh-linux-keepalive 2>/dev/null || echo 0)"
+          now="$(date +%s)"
+          if [ $((now - last)) -gt 2592000 ]; then
+            date -u +%FT%TZ > .github/dsh-linux-keepalive
+            git add .github/dsh-linux-keepalive
+            git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -m "chore: keep scheduled workflows enabled"
+            git push origin master
+          fi
+
+      - name: Report blocked sync
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CONFLICTS: ${{ steps.merge.outputs.conflicts }}
+        run: |
+          gh label create upstream-sync --repo "$GH_REPO" --color FBCA04 --description "Upstream sync needs manual resolution" 2>/dev/null || true
+          tag="${{ steps.upstream.outputs.tag || 'unknown' }}"
+          run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          if [ -n "$CONFLICTS" ]; then
+            body="Upstream sync to \`$tag\` stopped due to merge conflicts in: \`$CONFLICTS\`. Run: $run_url"
+          else
+            body="Upstream sync to \`$tag\` failed verification or push. Check logs: $run_url"
+          fi
+          existing="$(gh issue list --repo "$GH_REPO" --label upstream-sync --state open --json number --jq '.[0].number' || true)"
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --repo "$GH_REPO" --body "$body"
+          else
+            gh issue create --repo "$GH_REPO" --title "Upstream sync blocked: $tag" --label upstream-sync --body "$body"
+          fi
