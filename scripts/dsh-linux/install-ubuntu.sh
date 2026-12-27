@@ -104,7 +104,11 @@ sums_line="$(printf '%s\n' "$assets" | grep -E '(^|/)SHA256SUMS\.txt$' | head -1
 sums_url="${sums_line#*$'\t'}"
 
 if [ "$FORMAT" = "deb" ]; then
-  current="$(dpkg-query -W -f='${Version}' deepseek-harness 2>/dev/null || true)"
+  deb_status="$(dpkg-query -W -f='${Status}\t${Version}' deepseek-harness 2>/dev/null || true)"
+  current=""
+  case "$deb_status" in
+    "install ok installed"*) current="${deb_status#*$'\t'}" ;;
+  esac
   target_ver="${tag#v}"
   # electron-builder/fpm replaces '-' with '~' in Debian package versions (e.g. 0.4.0-rc.1 -> 0.4.0~rc.1).
   target_deb_ver="${target_ver//-/\~}"
@@ -128,13 +132,20 @@ if [ "$FORMAT" = "deb" ]; then
 
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' EXIT
+  chmod 755 "$tmp"
   echo "install-ubuntu: downloading $tag ($deb_name)"
   curl -fsSL -o "$tmp/$deb_name" "$deb_url"
   curl -fsSL -o "$tmp/SHA256SUMS.txt" "$sums_url"
   ( cd "$tmp" && sha256sum -c SHA256SUMS.txt --ignore-missing )
 
+  apt_args=(install -y)
+  if [ -n "$current" ] && [ "$current" = "$target_deb_ver" ]; then
+    apt_args+=(--reinstall)
+  elif [ -n "$current" ] && [ "$FORCE" = "1" ]; then
+    apt_args+=(--reinstall --allow-downgrades)
+  fi
   echo "install-ubuntu: installing $deb_name via apt"
-  sudo apt-get install -y "$tmp/$deb_name"
+  sudo apt-get "${apt_args[@]}" "$tmp/$deb_name"
   echo "install-ubuntu: installed deepseek-harness $target_ver (.deb)"
   echo "install-ubuntu: launch with 'deepseek-harness' or from your application menu"
   exit 0
